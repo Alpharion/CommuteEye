@@ -1,0 +1,7 @@
+# CommuteEye software prototype dependencies
+# Python 3.10+ recommended
+
+ultralytics>=8.2.0      # YOLOv8n detection + YOLOv8n-pose, includes ByteTrack tracker
+opencv-python>=4.9.0    # video capture, frame annotation, display window
+flask>=3.0.0            # cabin dashboard server (SSE)
+numpy>=1.26.0           # velocity/feature math

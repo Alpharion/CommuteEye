@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CommuteEye — Cabin Console</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --panel: #131a22;
+    --text: #f2f6fa;
+    --muted: #8fa3b5;
+    --running: #ff9500;   /* bold orange */
+    --flagging: #ff3b30;  /* bold red */
+    --mobility: #0a84ff;  /* accessibility blue */
+    --normal: #30d158;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 22px;
+    background: var(--panel);
+    border-bottom: 2px solid #22303e;
+  }
+  header h1 { font-size: 1.25rem; letter-spacing: 0.06em; }
+  header h1 span { color: var(--mobility); }
+  .status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.85rem;
+    color: var(--muted);
+  }
+  .dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: #555;
+  }
+  .dot.live { background: var(--normal); box-shadow: 0 0 8px var(--normal); }
+  .dot.down { background: var(--flagging); }
+
+  #audio-banner {
+    background: #3a2f00;
+    color: #ffd60a;
+    text-align: center;
+    padding: 8px;
+    font-size: 0.9rem;
+    cursor: pointer;
+    user-select: none;
+  }
+  #audio-banner.hidden { display: none; }
+
+  main {
+    flex: 1;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    max-width: 860px;
+    width: 100%;
+    margin: 0 auto;
+  }
+  #empty-state {
+    text-align: center;
+    color: var(--muted);
+    margin-top: 12vh;
+    font-size: 1.05rem;
+    line-height: 1.7;
+  }
+
+  .alert-card {
+    border-radius: 12px;
+    padding: 18px 20px;
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 4px 18px;
+    align-items: center;
+    border: 3px solid;
+    animation: slide-in 0.25s ease-out;
+  }
+  @keyframes slide-in {
+    from { transform: translateY(-8px); opacity: 0; }
+    to   { transform: translateY(0);    opacity: 1; }
+  }
+  .alert-card.resolved { opacity: 0.35; transition: opacity 0.6s; }
+
+  .alert-card .icon { font-size: 2.2rem; grid-row: span 2; }
+  .alert-card .title {
+    font-size: 1.35rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+  }
+  .alert-card .detail { color: var(--muted); font-size: 0.9rem; }
+  .alert-card .meta { text-align: right; grid-row: span 2; }
+  .alert-card .conf { font-size: 1.5rem; font-weight: 700; }
+  .alert-card .time { color: var(--muted); font-size: 0.8rem; }
+
+  .alert-card.running_to_catch {
+    border-color: var(--running);
+    background: rgba(255, 149, 0, 0.12);
+  }
+  .alert-card.running_to_catch .title, .alert-card.running_to_catch .conf { color: var(--running); }
+
+  .alert-card.flagging_down {
+    border-color: var(--flagging);
+    background: rgba(255, 59, 48, 0.14);
+  }
+  .alert-card.flagging_down .title, .alert-card.flagging_down .conf { color: var(--flagging); }
+
+  .alert-card.mobility_boarding {
+    border-color: var(--mobility);
+    background: rgba(10, 132, 255, 0.14);
+  }
+  .alert-card.mobility_boarding .title, .alert-card.mobility_boarding .conf { color: var(--mobility); }
+
+  footer {
+    padding: 10px 22px;
+    color: var(--muted);
+    font-size: 0.78rem;
+    text-align: center;
+    border-top: 1px solid #22303e;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Commute<span>Eye</span> &mdash; Cabin Console</h1>
+  <div class="status">
+    <span id="status-dot" class="dot"></span>
+    <span id="status-text">connecting&hellip;</span>
+  </div>
+</header>
+
+<div id="audio-banner">&#128266; Tap anywhere to enable the alert buzzer</div>
+
+<main>
+  <div id="empty-state">
+    No active passenger alerts.<br>
+    Bus stop node is monitoring the shelter zone.
+  </div>
+  <div id="alerts"></div>
+</main>
+
+<footer>
+  Simulated ESP32 + 7&Prime; TFT operator display &middot; alerts stream live from the bus-stop edge node
+</footer>
+
+<script>
+"use strict";
+
+/* ---------------------------------------------------------------- *
+ * Intent presentation config
+ * ---------------------------------------------------------------- */
+const INTENT_META = {
+  running_to_catch: {
+    icon: "\u{1F3C3}",                       // runner
+    title: "Passenger running to board",
+    detail: "Hold at bay — commuter approaching at speed from the shelter.",
+    beeps: 2,
+  },
+  flagging_down: {
+    icon: "\u{1F64B}",                       // raised hand
+    title: "Passenger flagging the bus",
+    detail: "Commuter is actively signalling from the stop.",
+    beeps: 2,
+  },
+  mobility_boarding: {
+    icon: "♿",                          // wheelchair symbol
+    title: "Boarding assistance required",
+    detail: "Mobility device detected — align vehicle and prepare the ramp.",
+    beeps: 3,
+  },
+};
+
+/* ---------------------------------------------------------------- *
+ * Web Audio buzzer (simulated ESP32 piezo)
+ * Browsers require a user gesture before audio may start, hence the
+ * unlock banner: the first tap/click creates + resumes the context.
+ * ---------------------------------------------------------------- */
+let audioCtx = null;
+
+function unlockAudio() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  }
+  if (audioCtx.state === "suspended") {
+    audioCtx.resume();
+  }
+  document.getElementById("audio-banner").classList.add("hidden");
+}
+document.addEventListener("click", unlockAudio, { once: false });
+
+function beep(times) {
+  if (!audioCtx || audioCtx.state !== "running") return;
+  const now = audioCtx.currentTime;
+  for (let i = 0; i < times; i++) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "square";                     // harsh square wave, like a piezo
+    osc.frequency.value = 1000;              // 1 kHz
+    const start = now + i * 0.25;            // 150 ms tone + 100 ms gap
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(0.25, start + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.15);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(start);
+    osc.stop(start + 0.16);
+  }
+}
+
+/* ---------------------------------------------------------------- *
+ * Alert card rendering — one card per track_id, updated in place.
+ * ---------------------------------------------------------------- */
+const alertsEl = document.getElementById("alerts");
+const emptyEl = document.getElementById("empty-state");
+const lastIntentByTrack = new Map();  // track_id -> intent_type
+const resolveTimers = new Map();      // track_id -> timeout handle
+
+function fmtTime(unixSeconds) {
+  return new Date(unixSeconds * 1000).toLocaleTimeString();
+}
+
+function cardId(trackId) {
+  return "alert-track-" + trackId;
+}
+
+function refreshEmptyState() {
+  emptyEl.style.display = alertsEl.children.length === 0 ? "block" : "none";
+}
+
+function removeCard(trackId) {
+  const el = document.getElementById(cardId(trackId));
+  if (el) el.remove();
+  lastIntentByTrack.delete(trackId);
+  resolveTimers.delete(trackId);
+  refreshEmptyState();
+}
+
+function resolveCard(trackId) {
+  const el = document.getElementById(cardId(trackId));
+  lastIntentByTrack.delete(trackId);
+  if (!el) return;
+  el.classList.add("resolved");
+  const existing = resolveTimers.get(trackId);
+  if (existing) clearTimeout(existing);
+  resolveTimers.set(trackId, setTimeout(() => removeCard(trackId), 4000));
+}
+
+function upsertCard(event) {
+  const meta = INTENT_META[event.intent_type];
+  if (!meta) return;
+
+  const previous = lastIntentByTrack.get(event.track_id);
+  const isNewOrChanged = previous !== event.intent_type;
+  lastIntentByTrack.set(event.track_id, event.intent_type);
+
+  const pending = resolveTimers.get(event.track_id);
+  if (pending) { clearTimeout(pending); resolveTimers.delete(event.track_id); }
+
+  let el = document.getElementById(cardId(event.track_id));
+  if (!el) {
+    el = document.createElement("div");
+    el.id = cardId(event.track_id);
+    alertsEl.prepend(el);
+  }
+  el.className = "alert-card " + event.intent_type;
+  el.innerHTML =
+    '<div class="icon">' + meta.icon + "</div>" +
+    '<div class="title">' + meta.title + "</div>" +
+    '<div class="meta">' +
+      '<div class="conf">' + Math.round(event.confidence * 100) + "%</div>" +
+      '<div class="time">track #' + event.track_id + " &middot; " + fmtTime(event.timestamp) + "</div>" +
+    "</div>" +
+    '<div class="detail">' + meta.detail + "</div>";
+
+  refreshEmptyState();
+
+  // Buzz only on a new alert or an intent change — keep-alive re-broadcasts
+  // refresh the card silently instead of nagging the driver every 3 s.
+  if (isNewOrChanged) beep(meta.beeps);
+}
+
+/* ---------------------------------------------------------------- *
+ * SSE consumption
+ * ---------------------------------------------------------------- */
+const statusDot = document.getElementById("status-dot");
+const statusText = document.getElementById("status-text");
+
+const source = new EventSource("/stream");
+
+source.onopen = () => {
+  statusDot.className = "dot live";
+  statusText.textContent = "edge node link: LIVE";
+};
+
+source.onerror = () => {
+  statusDot.className = "dot down";
+  statusText.textContent = "edge node link: reconnecting…";
+};
+
+source.onmessage = (message) => {
+  let event;
+  try {
+    event = JSON.parse(message.data);
+  } catch (err) {
+    console.error("Malformed event payload:", message.data, err);
+    return;
+  }
+  if (event.intent_type === "normal") {
+    resolveCard(event.track_id);
+  } else {
+    upsertCard(event);
+  }
+};
+</script>
+</body>
+</html>
