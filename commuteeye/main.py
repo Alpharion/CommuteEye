@@ -58,6 +58,33 @@ _INTENT_LABELS = {
     INTENT_MOBILITY: "MOBILITY BOARDING",
 }
 
+# COCO-17 skeleton edges for pose rendering (keypoint index pairs).
+_SKELETON_EDGES = (
+    (0, 1), (0, 2), (1, 3), (2, 4),            # face
+    (0, 5), (0, 6), (5, 6),                    # head-shoulders
+    (5, 7), (7, 9), (6, 8), (8, 10),           # arms
+    (5, 11), (6, 12), (11, 12),                # torso
+    (11, 13), (13, 15), (12, 14), (14, 16),    # legs
+)
+
+# Keypoints below this confidence are not drawn (matches the posture stage).
+_SKELETON_KP_CONF = 0.30
+
+
+def _draw_skeleton(image, keypoints, colour) -> None:
+    """Draw a COCO-17 skeleton: joints as dots, limbs as lines."""
+    visible = {}
+    for idx in range(keypoints.shape[0]):
+        x, y, conf = keypoints[idx]
+        if conf >= _SKELETON_KP_CONF:
+            visible[idx] = (int(x), int(y))
+
+    for a, b in _SKELETON_EDGES:
+        if a in visible and b in visible:
+            cv2.line(image, visible[a], visible[b], colour, 2, cv2.LINE_AA)
+    for point in visible.values():
+        cv2.circle(image, point, 3, (255, 255, 255), cv2.FILLED, cv2.LINE_AA)
+
 
 def _annotate(
     frame: Frame,
@@ -80,6 +107,8 @@ def _annotate(
         features = features_by_id.get(person.track_id)
         if features is not None and features.arm_raised:
             label += " [arm up]"
+        if features is not None and features.keypoints is not None:
+            _draw_skeleton(image, features.keypoints, colour)
 
         (text_w, text_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
         label_y = max(y1 - 8, text_h + 4)

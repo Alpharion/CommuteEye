@@ -71,6 +71,13 @@ _MOBILITY_MIN_SAMPLES = 8           # frames of evidence before flagging
 # Per-track state older than this (frames unseen) is discarded.
 _STATE_EXPIRY_FRAMES = 60
 
+# A bbox within this many pixels of a frame edge is treated as clipped: the
+# body is partially out of view, so its silhouette aspect ratio is
+# meaningless. Clipped frames contribute no mobility evidence — otherwise a
+# person standing close to the camera (legs cut off → square box, low speed)
+# is indistinguishable from a wheelchair silhouette and falsely flags.
+_EDGE_CLIP_MARGIN_PX = 8
+
 
 @dataclass(frozen=True)
 class PostureFeatures:
@@ -93,6 +100,8 @@ class PostureFeatures:
         mobility_profile: True when the rolling evidence matches the
             mobility-device heuristic.
         mobility_score: Strength of that evidence in ``[0, 1]``.
+        keypoints: Raw ``(17, 3)`` COCO keypoint array ``(x, y, confidence)``
+            for skeleton rendering, or ``None`` when no pose was matched.
     """
 
     track_id: int
@@ -104,6 +113,7 @@ class PostureFeatures:
     aspect_ratio: float = 0.0
     mobility_profile: bool = False
     mobility_score: float = 0.0
+    keypoints: Optional[np.ndarray] = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -184,7 +194,7 @@ class PostureAnalyzer:
         for person in people:
             state = self._states.setdefault(person.track_id, _TrackPostureState())
             state.last_seen_frame = self._frame_count
-            self._update_rolling_state(state, person)
+            self._update_rolling_state(state, person, frame)
 
             keypoints = self._match_skeleton(person.bbox, keypoints_by_box)
             features[person.track_id] = self._build_features(person, state, keypoints)
@@ -283,6 +293,7 @@ class PostureAnalyzer:
             aspect_ratio=aspect_ratio,
             mobility_profile=mobility_profile,
             mobility_score=mobility_score,
+            keypoints=keypoints,
         )
 
     @staticmethod
@@ -366,12 +377,25 @@ class PostureAnalyzer:
         return person.bbox_width / height
 
     def _update_rolling_state(
-        self, state: _TrackPostureState, person: TrackedPerson
+        self, state: _TrackPostureState, person: TrackedPerson, frame: Frame
     ) -> None:
         state.bbox_widths.append(person.bbox_width)
-        state.aspect_ratios.append(self._aspect_ratio(person))
-        height = person.bbox_height
-        state.norm_speeds.append(person.speed / height if height > 1e-3 else 0.0)
+        # Only unclipped boxes contribute silhouette evidence: a clipped body
+        # produces a square-ish box regardless of what the person looks like.
+        if not self._is_clipped(person, frame):
+            state.aspect_ratios.append(self._aspect_ratio(person))
+            height = person.bbox_height
+            state.norm_speeds.append(person.speed / height if height > 1e-3 else 0.0)
+
+    @staticmethod
+    def _is_clipped(person: TrackedPerson, frame: Frame) -> bool:
+        x1, y1, x2, y2 = person.bbox
+        return (
+            x1 <= _EDGE_CLIP_MARGIN_PX
+            or y1 <= _EDGE_CLIP_MARGIN_PX
+            or x2 >= frame.width - _EDGE_CLIP_MARGIN_PX
+            or y2 >= frame.height - _EDGE_CLIP_MARGIN_PX
+        )
 
     @staticmethod
     def _stride_activity(state: _TrackPostureState) -> float:
